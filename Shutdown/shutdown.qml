@@ -13,11 +13,9 @@ ApplicationWindow {
     color: Qt.rgba(0, 0, 0, 0)
     modality: Qt.WindowStaysOnTopHint
 
-    // Would like to fade directly to grey but performance is not good enough; why?
-    // NumberAnimation on opacity { to: 1; duration: 2000 }
-
     SequentialAnimation on color {
-        PropertyAnimation { to: Qt.rgba(0.800, 0.800, 0.800, 1); duration: 2000 ; easing.type: Easing.InCubic }
+        // 74.5, 74.5, 74.5 (RGB 100) = 190, 190, 190 (RGB 256) = #bebebe
+        PropertyAnimation { to: Qt.rgba(0.745, 0.745, 0.745, 1); duration: 2000 ; easing.type: Easing.InOutCubic }
     }
 
     Component.onDestruction: {
