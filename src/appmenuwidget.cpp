@@ -372,6 +372,9 @@ AppMenuWidget::AppMenuWidget(QWidget *parent)
     locationsContainingApps.removeDuplicates(); // Make unique
     findAppsInside(locationsContainingApps, m_systemMenu, watcher);
     m_systemMenu->addSeparator();
+    QAction *forceQuitAction = m_systemMenu->addAction(tr("Force Quit Application"));
+    connect(forceQuitAction, SIGNAL(triggered()), this, SLOT(actionForceQuit()));
+    m_systemMenu->addSeparator();
     QAction *restartAction = m_systemMenu->addAction(tr("Restart"));
     connect(restartAction, SIGNAL(triggered()), this, SLOT(actionLogout()));
     QAction *logoutAction = m_systemMenu->addAction(tr("Log Out"));
@@ -956,6 +959,12 @@ void AppMenuWidget::actionLogout()
         qDebug() << "Shutdown executable not available next to Menubar executable, exiting";
         QApplication::exit(); // In case we are lacking the Shutdown executable
     }
+}
+
+void AppMenuWidget::actionForceQuit()
+{
+    qDebug() << "actionForceQuit() called";
+    QProcess::execute(QString("xkill"));
 }
 
 bool AppMenuWidget::which(QString command)
