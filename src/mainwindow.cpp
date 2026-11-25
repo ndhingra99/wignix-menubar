@@ -173,10 +173,18 @@ void MainWindow::checkPeriodically()
         // but apparently QStorageInfo::isReadOnly() does not work for AppImages
         if (storage.rootPath().startsWith("/tmp/"))
             continue;
+        /* WigNix: volumes mounted by hand or by the file manager (/mnt,
+         * /media, /run/media) are not the system's own disks. */
+        if (storage.rootPath().startsWith("/mnt") || storage.rootPath().startsWith("/media")
+            || storage.rootPath().startsWith("/run/media"))
+            continue;
         float usedSize = float(storage.bytesTotal() - storage.bytesAvailable())
                 / float(storage.bytesTotal());
         // Warn if any relevant disk is >95% full
-        if ((usedSize > 0.95) && storage.fileSystemType() != "unionfs") {
+        /* WigNix: one warning per volume per session, not one per check. */
+        if ((usedSize > 0.95) && storage.fileSystemType() != "unionfs"
+            && !m_fullDisksWarned.contains(storage.rootPath())) {
+            m_fullDisksWarned.insert(storage.rootPath());
             QMessageBox::warning(nullptr, storage.rootPath(),
                                  tr("Your disk '%1' is almost full. %2 percent left.")
                                          .arg(storage.rootPath())

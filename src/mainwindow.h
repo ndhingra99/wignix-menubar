@@ -44,6 +44,7 @@ protected:
     void fitMask();
 
 private:
+    QSet<QString> m_fullDisksWarned; /* WigNix: disks already warned about */
     void initSize();
     void checkSize();
     void setStrutPartial();
