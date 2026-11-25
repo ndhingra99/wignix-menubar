@@ -20,10 +20,12 @@
 
 #include "applicationinfo.h"
 #include "mainwindow.h"
+#include "notifications.h"
 #include <QApplication>
 #include <QHBoxLayout>
 #include <QScreen>
 #include <QPainter>
+#include <QResizeEvent>
 #include <QPainterPath>
 #include <QDebug>
 #include <QApplication>
@@ -56,6 +58,7 @@ MainWindow::MainWindow(QWidget *parent)
     layout->addSpacing(
             7); // Left screen edge; if space is too small, blue box overlaps rounded corner
     layout->addWidget(m_MainWidget);
+    m_MainWidget->installEventFilter(this);
 
     applicationStartingLabel->hide();
     // TODO: Instead of having applicationStartingLabel here, we might want to make it a part of
@@ -91,11 +94,15 @@ MainWindow::MainWindow(QWidget *parent)
     // Can be inspected with: xwininfo -wm, it contains "Window type: Kde Net Wm Window Type
     // Topmenu" This should allow e.g., picom to set different settings regarding shadows and
     // transparency
-    KWindowSystem::setType(winId(), NET::TopMenu);
+    /* WigNix: a dock-type window, which Window Maker keeps undecorated, on every
+     * workspace, unfocused and out of the icon row. */
+    KWindowSystem::setType(winId(), NET::Dock);
 
     // TODO:
     // Call this when the user sets the primary display via xrandr
     initSize();
+    /* WigNix: the bar serves the session's desktop notifications. */
+    new NotificationServer(this);
 
     // subscribe to changes on our display like if we change the screen resolution, orientation
     // etc..
@@ -143,44 +150,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(periodicalCheckTimer, &QTimer::timeout, this, &MainWindow::checkPeriodically);
     periodicalCheckTimer->start();
 
-    // Warn if SUDO_ASKPASS environment variable is missing
-    if (!QProcessEnvironment().systemEnvironment().contains("SUDO_ASKPASS")) {
-        QMessageBox::warning(nullptr, " ",
-                             tr("The SUDO_ASKPASS environment variable is missing. The system is "
-                                "not configured correctly."));
-    }
-
-    // Warn if UBUNTU_MENUPROXY environment variable is not set to "1"
-    if (QProcessEnvironment().systemEnvironment().value("UBUNTU_MENUPROXY") != "1") {
-        QMessageBox::warning(nullptr, " ",
-                             tr("The UBUNTU_MENUPROXY environment variable is not set to \"1\". "
-                                "The system is not configured correctly."));
-    }
-
-    // Warn if GTK_MODULES environment variable does not contain "appmenu-gtk-module"
-    if (!QProcessEnvironment()
-                        .systemEnvironment()
-                        .value("GTK_MODULES")
-                        .contains("appmenu-gtk-module")) {
-        QMessageBox::warning(nullptr, " ",
-                             tr("The GTK_MODULES environment variable does not contain "
-                                "\"appmenu-gtk-module\". The system is not configured correctly."));
-    }
-
-    // Warn if QT_QPA_PLATFORMTHEME environment variable is not set to "panda" or "kde"
-    if (QProcessEnvironment().systemEnvironment().value("QT_QPA_PLATFORMTHEME") != "panda"
-               && QProcessEnvironment().systemEnvironment().value("QT_QPA_PLATFORMTHEME") != "kde") {
-        QMessageBox::warning(nullptr, " ",
-                             tr("The QT_QPA_PLATFORMTHEME environment variable is not set to "
-                                "\"panda\" or \"kde\". The system is not configured correctly."));
-    }
-
-    // Warn if XDG_SESSION_TYPE environment variable is not set to "x11"
-    if (QProcessEnvironment().systemEnvironment().value("XDG_SESSION_TYPE") != "x11") {
-        QMessageBox::warning(nullptr, " ",
-                             tr("The XDG_SESSION_TYPE environment variable is not set to \"x11\". "
-                                "The system is not configured correctly."));
-    }
+    /* WigNix: the session exports GTK_MODULES and UBUNTU_MENUPROXY itself, so
+     * no start-up warnings about SUDO_ASKPASS, the Qt platform theme or the
+     * session type; they only hid the bar behind dialogs. */
 }
 
 MainWindow::~MainWindow()
@@ -267,13 +239,36 @@ void MainWindow::paintEvent(QPaintEvent *e)
     QWidget::paintEvent(e);
 }
 
+/* WigNix: the window is only the styled bar; the strips beside it are cut
+ * away with a shape mask so the wallpaper shows there. */
+void MainWindow::fitMask()
+{
+    if (m_MainWidget)
+        setMask(QRegion(m_MainWidget->geometry()));
+}
+
+void MainWindow::resizeEvent(QResizeEvent *e)
+{
+    QFrame::resizeEvent(e);
+    fitMask();
+}
+
+bool MainWindow::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == m_MainWidget && (e->type() == QEvent::Resize || e->type() == QEvent::Move))
+        fitMask();
+    return QFrame::eventFilter(o, e);
+}
+
 void MainWindow::initSize()
 {
     QRect primaryRect = qApp->primaryScreen()->geometry();
 
     setFixedWidth(primaryRect.width());
 
-    setFixedHeight(m_MainWidget->sizeHint().height()); // Set height of the overall Menu application
+    /* WigNix: with no entries of its own the bar's size hint is empty before an
+     * application registers a menu, and X will not map a window of height 0. */
+    setFixedHeight(qMax(m_MainWidget->sizeHint().height(), fontMetrics().height() + 10));
 
     // move this to the active screen and xrandr position
     move(qApp->primaryScreen()->geometry().x(), qApp->primaryScreen()->geometry().y());

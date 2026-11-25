@@ -54,11 +54,9 @@
 #include <QCryptographicHash>
 #include <QWindow>
 #include <QTimer>
-#include <Baloo/Query>
 #include <KF5/KWindowSystem/KWindowSystem>
 #include <KF5/KWindowSystem/KWindowInfo>
 #include <KF5/KWindowSystem/NETWM>
-#include <kglobalaccel.h>
 #include <cmath>
 #include <QClipboard>
 #include <QUrl>
@@ -672,20 +670,15 @@ void AppMenuWidget::populateSystemMenu(QWidget *parent) {
     QAction *searchAction = m_systemMenu->addAction(tr("Search"));
     searchAction->setObjectName("Search"); // Needed for KGlobalAccel global shortcut; becomes
     // visible in kglobalshortcutsrc
-    KGlobalAccel::self()->setShortcut(
-            searchAction, { QKeySequence("Ctrl+Space") },
-            KGlobalAccel::NoAutoloading); // Set global shortcut; this also becomes editable in
-    // kglobalshortcutsrc
+    /* WigNix: no KGlobalAccel; its daemon is not part of the system and every
+     * registration blocked start-up waiting for it. */
     connect(searchAction, &QAction::triggered, this, [searchAction, parent, this]() {
         qobject_cast<MainWidget *>(parent)->triggerFocusMenu();
         emit menuAboutToBeImported(); // Stop showing application name upon Command+Space; this gets
                                       // stopShowingApplicationName called
     });
 
-    searchAction->setShortcut(QKeySequence(
-            KGlobalAccel::self()
-                    ->globalShortcut(qApp->applicationName(), searchAction->objectName())
-                    .value(0))); // Show the shortcut on the menu item
+    searchAction->setShortcut(QKeySequence("Ctrl+Space"));
 
     m_systemMenu->addSeparator();
 
@@ -698,6 +691,8 @@ void AppMenuWidget::populateSystemMenu(QWidget *parent) {
     locationsContainingApps.append(QDir::homePath() + "/bin");
     locationsContainingApps.append(QDir::homePath() + "/.bin");
     locationsContainingApps.append("/Applications");
+    locationsContainingApps.append("/usr/share/applications");
+    locationsContainingApps.append("/usr/local/share/applications");
     locationsContainingApps.removeDuplicates(); // Make unique
     findAppsInside(locationsContainingApps);
     m_systemMenu->addSeparator();
@@ -723,12 +718,16 @@ void AppMenuWidget::populateSystemMenu(QWidget *parent) {
     m_systemMenu->addSeparator();
     */
 
+    /* WigNix: power actions go through elogind; logging out ends Window Maker,
+     * which ends the X session. */
+    QAction *sleepAction = m_systemMenu->addAction(tr("Sleep"));
+    connect(sleepAction, &QAction::triggered, this, [] { QProcess::startDetached("loginctl", { "suspend" }); });
     QAction *restartAction = m_systemMenu->addAction(tr("Restart"));
-    connect(restartAction, SIGNAL(triggered()), this, SLOT(actionLogout()));
+    connect(restartAction, &QAction::triggered, this, [] { QProcess::startDetached("loginctl", { "reboot" }); });
     QAction *logoutAction = m_systemMenu->addAction(tr("Log Out"));
-    connect(logoutAction, SIGNAL(triggered()), this, SLOT(actionLogout()));
+    connect(logoutAction, &QAction::triggered, this, [] { QProcess::startDetached("pkill", { "-x", "-u", qgetenv("USER").constData(), "wmaker" }); });
     QAction *shutdownAction = m_systemMenu->addAction(tr("Shut Down"));
-    connect(shutdownAction, SIGNAL(triggered()), this, SLOT(actionLogout()));
+    connect(shutdownAction, &QAction::triggered, this, [] { QProcess::startDetached("loginctl", { "poweroff" }); });
 }
 
 void AppMenuWidget::searchEditingDone()
@@ -763,9 +762,9 @@ void AppMenuWidget::integrateSystemMenu(QMenuBar *menuBar)
         return;
 
     m_searchMenu->setToolTipsVisible(true);
-    menuBar->addMenu(m_searchMenu);
-
-    menuBar->addMenu(m_systemMenu);
+    /* WigNix: no Search button and no System menu on the bar; it shows the
+     * active application's menus only. Both objects stay, as other code
+     * refers to them. */
 }
 /*
 void AppMenuWidget::handleActivated(const QString &name) {
@@ -958,7 +957,6 @@ void AppMenuWidget::searchMenu()
             res->setProperty("path", searchString);
             connect(res, &QAction::triggered, this, [this, res] {
                 QProcess p;
-                p.setProgram("launch");
                 QString path = res->property("path").toString();
                 QStringList arguments = QProcess::splitCommand(path);
                 bool isGraphical = false;
@@ -993,11 +991,12 @@ void AppMenuWidget::searchMenu()
                 // If it is not a graphical application, then run it in a terminal
                 if (!isGraphical) {
                     arguments.prepend("-e");
-                    arguments.prepend("QTerminal"); // FIXME: Would be nice to keep it open;
+                    arguments.prepend("urxvt");
                     // https://github.com/lxqt/qterminal/issues/1030
                 }
-                qDebug() << "Executing:" << p.program(), p.arguments();
+                p.setProgram(arguments.takeFirst());
                 p.setArguments(arguments);
+                qDebug() << "Executing:" << p.program(), p.arguments();
                 p.startDetached();
                 searchLineEdit->setText("");
                 emit searchLineEdit->textChanged("");
@@ -1162,85 +1161,6 @@ void AppMenuWidget::searchMenu()
         m_searchMenu->addAction(cpy);
     }
 
-    // probono: Use Baloo API and add baloo search results to the Search menu; see below for a
-    // rudimentary non-API version
-    if (searchString != "" && !searchString.startsWith("/")) {
-        searchResults << m_searchMenu->addSeparator(); // The items in searchResults get removed
-                                                       // when search results change
-        Baloo::Query query;
-        query.setSearchString(searchString);
-        query.setLimit(21);
-        Baloo::ResultIterator iter = query.exec();
-        int i = 0;
-        bool showMore = false;
-        while (iter.next()) {
-            i++;
-            if (i == query.limit()) {
-                showMore = true;
-                break;
-            }
-            QMimeType mimeType;
-            mimeType = mimeDatabase.mimeTypeForFile(QFileInfo(iter.filePath()));
-            QAction *res = new QAction();
-            res->setText(iter.filePath().split("/").last());
-            res->setToolTip(iter.filePath());
-
-            // If it is an application, add it to the menu using the application's icon
-            if (iter.filePath().toLower().endsWith(".desktop")
-                || iter.filePath().toLower().endsWith(".app")
-                || iter.filePath().toLower().endsWith(".appdir")
-                || iter.filePath().toLower().endsWith(".appimage")) {
-                addAppToMenu(iter.filePath(), m_searchMenu);
-                continue;
-            }
-
-            // If it is a file that has the executable bit set, also add it to the menu
-            if (QFileInfo(iter.filePath()).isExecutable()
-                && not QFileInfo(iter.filePath()).isDir()) {
-                addAppToMenu(iter.filePath(), m_searchMenu);
-                continue;
-            }
-
-            // If there is a thumbnail, show it
-            QString IconCand =
-                    Thumbnail(QDir(iter.filePath()).absolutePath(), QCryptographicHash::Md5,
-                              Thumbnail::ThumbnailSizeNormal, nullptr)
-                            .getIconPath();
-            // qDebug() << "#   ############################### thumbnail for" <<
-            // QDir(iter.filePath()).absolutePath();
-            if (QFileInfo::exists(IconCand) == true) {
-                // qDebug() << "#   Found thumbnail" << IconCand;
-                res->setIcon(QIcon(IconCand));
-            } else {
-                // TODO: Request thumbnail;
-                // https://github.com/KDE/kio-extras/blob/master/thumbnail/thumbnail.cpp qDebug() <<
-                // "#   Did not find thumbnail" << IconCand << "TODO: Request it from thumbnailer";
-                QIcon icon = QIcon::fromTheme(mimeType.iconName());
-                res->setIcon(icon);
-            }
-
-            res->setIconVisibleInMenu(true);
-            res->setProperty("path", iter.filePath());
-            connect(res, &QAction::triggered, this, [this, res] {
-                openPath(res);
-                searchLineEdit->setText("");
-                emit searchLineEdit->textChanged("");
-                m_searchMenu->close();
-            });
-
-            m_searchMenu->addAction(res);
-            searchResults
-                    << res; // The items in searchResults get removed when search results change
-        }
-
-        if (showMore) {
-            QAction *a = new QAction();
-            searchResults << a; // The items in searchResults get removed when search results change
-            a->setText("...");
-            a->setDisabled(true);
-            m_searchMenu->addAction(a);
-        }
-    }
 
     /*
         // probono: query baloosearch and add baloo search results to the Search menu; see above for
@@ -1330,9 +1250,11 @@ void AppMenuWidget::updateMenu()
         // This clears the menu in case it has no entries
         // probono: If no menus are available, we insert fallback ones
 
+        /* WigNix: the bar has no Search or System entries, so every entry is
+         * either imported or a fallback and all of them go. */
         int cnt = m_menuBar->actions().count();
         QList<QAction *> remove;
-        for (int i = 2; i < cnt; i++) {
+        for (int i = 0; i < cnt; i++) {
             remove.append(m_menuBar->actions().at(i));
         }
         for (QAction *r : remove) {
@@ -1342,89 +1264,8 @@ void AppMenuWidget::updateMenu()
         emit menuAboutToBeImported(); // misnomer there is no menu
         m_appMenuModel->invalidateMenu();
 
-        qDebug() << "No menus are available. Insert fallback ones";
-
-        // Add fallback menus
-        // for applications that did not send menus
-        WId winId = KWindowSystem::activeWindow();
-        KWindowInfo info(winId, NET::WMPid | NET::WMWindowType);
-        QMenu *fallbackFileMenu = this->m_menuBar->addMenu(tr("File"));
-        QAction *closeAction = new QAction(tr("Close"));
-        closeAction->setShortcut(QKeySequence("Ctrl+W"));
-        closeAction->setObjectName("close");
-        // Register as a global shortcut that cannot be overridden by the application
-        KGlobalAccel::self()->setShortcut(closeAction, QList<QKeySequence>(),
-                                          KGlobalAccel::NoAutoloading);
-        connect(closeAction, &QAction::triggered, [=]() {
-            // Simulate sending Alt+F4 to the application
-            QKeyEvent *event = new QKeyEvent(QEvent::KeyPress, Qt::Key_F4, Qt::AltModifier);
-            QCoreApplication::sendEvent(QApplication::focusWidget(), event);
-        });
-        fallbackFileMenu->addAction(closeAction);
-        fallbackFileMenu->addSeparator();
-        QAction *quitAction = new QAction(tr("Quit"));
-        quitAction->setShortcut(QKeySequence("Ctrl+Q"));
-        quitAction->setObjectName("quit");
-        // Register as a global shortcut that cannot be overridden by the application
-        KGlobalAccel::self()->setShortcut(quitAction, QList<QKeySequence>(),
-                                          KGlobalAccel::NoAutoloading);
-        connect(quitAction, &QAction::triggered, [=]() {
-            QWidget *w = QApplication::focusWidget();
-            kill(info.pid(), SIGINT);
-            QKeyEvent *event = new QKeyEvent(QEvent::KeyPress, Qt::Key_F4, Qt::AltModifier);
-            QCoreApplication::sendEvent(w, event);
-        });
-
-        fallbackFileMenu->addAction(quitAction);
-
-        QMenu *fallbackEditMenu = m_menuBar->addMenu(tr("Edit"));
-        QAction *undoAction = new QAction(tr("Undo"));
-        undoAction->setShortcut(QKeySequence("Ctrl+Z"));
-        connect(undoAction, &QAction::triggered, [=]() {
-            QProcess::startDetached("xdotool", { "getactivewindow", "key", "ctrl+z" });
-            /* FIXME:
-                  * This would be the better way, but getting: undefined symbol:
-               xcb_key_symbols_get_keycode xcb_connection_t *c = QX11Info::connection(); const
-               xcb_window_t w = QX11Info::appRootWindow(); const Display *dpy = XOpenDisplay(NULL);
-                 const xcb_keysym_t sym_z = XStringToKeysym("z");
-                 const xcb_keysym_t sym_x = XStringToKeysym("x");
-                 const xcb_keysym_t sym_c = XStringToKeysym("c");
-                 const xcb_keysym_t sym_v = XStringToKeysym("v");
-                 constexpr xcb_keysym_t ctrl = 0xffe3;
-                 xcb_key_symbols_t *syms = xcb_key_symbols_alloc(c);
-                 auto getCode = [syms](int code) {
-                     xcb_keycode_t *keyCodes = xcb_key_symbols_get_keycode(syms, code);
-                     const xcb_keycode_t ret = keyCodes[0];
-                     free(keyCodes);
-                     return ret;
-                 };
-                 xcb_test_fake_input(c, XCB_KEY_PRESS, getCode(ctrl), XCB_CURRENT_TIME, XCB_NONE, 0,
-               0, 0); xcb_test_fake_input(c, XCB_KEY_PRESS, getCode(sym_c), XCB_CURRENT_TIME,
-               XCB_NONE, 0, 0, 0); xcb_test_fake_input(c, XCB_KEY_RELEASE, getCode(sym_c),
-               XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0); xcb_test_fake_input(c, XCB_KEY_RELEASE,
-               getCode(ctrl), XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0); xcb_flush(c);
-                 */
-        });
-        fallbackEditMenu->addAction(undoAction);
-        fallbackEditMenu->addSeparator();
-        QAction *cutAction = new QAction(tr("Cut"));
-        cutAction->setShortcut(QKeySequence("Ctrl+X"));
-        connect(cutAction, &QAction::triggered, [=]() {
-            QProcess::startDetached("xdotool", { "getactivewindow", "key", "ctrl+x" });
-        });
-        QAction *copyAction = new QAction(tr("Copy"));
-        copyAction->setShortcut(QKeySequence("Ctrl+C"));
-        connect(copyAction, &QAction::triggered, [=]() {
-            QProcess::startDetached("xdotool", { "getactivewindow", "key", "ctrl+c" });
-        });
-        QAction *pasteAction = new QAction(tr("Paste"));
-        pasteAction->setShortcut(QKeySequence("Ctrl+V"));
-        connect(pasteAction, &QAction::triggered, [=]() {
-            QProcess::startDetached("xdotool", { "getactivewindow", "key", "ctrl+v" });
-        });
-        fallbackEditMenu->addAction(cutAction);
-        fallbackEditMenu->addAction(copyAction);
-        fallbackEditMenu->addAction(pasteAction);
+        /* WigNix: the bar has no menus of its own; it stays empty for an
+         * application that exports none. */
     }
 }
 
@@ -1589,7 +1430,10 @@ void AppMenuWidget::actionLaunch(QAction *action)
                        QStringList({ QUrl::fromLocalFile(pathToBeLaunched).toEncoded() }),
                        ""); // Need URL here!
     } else {
-        QProcess::startDetached("launch", { pathToBeLaunched });
+        if (pathToBeLaunched.endsWith(".desktop"))
+            QProcess::startDetached("gio", { "launch", pathToBeLaunched });
+        else
+            QProcess::startDetached(pathToBeLaunched, {});
     }
 }
 
@@ -1606,16 +1450,10 @@ void AppMenuWidget::openPath(QAction *action)
                        QStringList({ QUrl::fromLocalFile(pathToBeLaunched).toEncoded() }),
                        ""); // Need URL here!
     } else {
-        QProcess p;
-        p.setArguments({ pathToBeLaunched });
-        if (pathToBeLaunched.endsWith(".app") || pathToBeLaunched.endsWith(".AppDir")
-            || pathToBeLaunched.endsWith(".AppImage")) {
-            p.setProgram("launch");
-            p.startDetached();
-        } else {
-            p.setProgram("open");
-            p.startDetached();
-        }
+        if (pathToBeLaunched.endsWith(".desktop"))
+            QProcess::startDetached("gio", { "launch", pathToBeLaunched });
+        else
+            QProcess::startDetached("xdg-open", { pathToBeLaunched });
     }
 }
 
@@ -1636,13 +1474,13 @@ void AppMenuWidget::actionDisplays()
 void AppMenuWidget::actionShortcuts()
 {
     qDebug() << "actionShortcuts() called";
-    QProcess::startDetached("lxqt-config-globalkeyshortcuts");
+    QProcess::startDetached("WPrefs", {});
 }
 
 void AppMenuWidget::actionSound()
 {
     qDebug() << "actionSound() called";
-    QProcess::startDetached("dsbmixer");
+    QProcess::startDetached("urxvt", { "-e", "alsamixer" });
 }
 */
 

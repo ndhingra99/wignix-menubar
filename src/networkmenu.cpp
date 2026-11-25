@@ -1,0 +1,438 @@
+/* WigNix: see networkmenu.h. */
+#include "networkmenu.h"
+
+#include <QHBoxLayout>
+#include <QProcess>
+#include <QDir>
+#include <QFile>
+#include <QDialog>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QRadioButton>
+#include <QDialogButtonBox>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QLabel>
+#include <QRegularExpression>
+#include <QDateTime>
+#include <QVBoxLayout>
+#include <QPushButton>
+#include <QEvent>
+#include <QApplication>
+#include <algorithm>
+
+static const char *HELPER = "/usr/lib/wignix-menu/wignix-netconf";
+static const int MAX_NETWORKS = 28;
+
+NetworkMenus::NetworkMenus(QWidget *parent) : QWidget(parent), m_timer(new QTimer(this))
+{
+    QHBoxLayout *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(0, 0, 4, 0);
+    layout->setSpacing(2);
+    connect(m_timer, &QTimer::timeout, this, &NetworkMenus::refresh);
+    m_timer->start(10000);
+    refresh();
+}
+
+QStringList NetworkMenus::interfaces() const
+{
+    QStringList out;
+    const QStringList all = QDir(QStringLiteral("/sys/class/net")).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString &name : all) {
+        if (name == QLatin1String("lo") || name.startsWith(QLatin1String("sit")) || name.startsWith(QLatin1String("dummy")))
+            continue;
+        /* VPN tunnels are not the user's links: no button for WireGuard */
+        QFile uevent(QStringLiteral("/sys/class/net/") + name + QStringLiteral("/uevent"));
+        if (uevent.open(QIODevice::ReadOnly) && QString::fromLatin1(uevent.readAll()).contains(QLatin1String("DEVTYPE=wireguard")))
+            continue;
+        out << name;
+    }
+    return out;
+}
+
+bool NetworkMenus::isWireless(const QString &iface) const
+{
+    return QDir(QStringLiteral("/sys/class/net/") + iface + QStringLiteral("/wireless")).exists();
+}
+
+QString NetworkMenus::operstate(const QString &iface) const
+{
+    QFile f(QStringLiteral("/sys/class/net/") + iface + QStringLiteral("/operstate"));
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromLatin1(f.readAll()).trimmed();
+}
+
+QString NetworkMenus::address(const QString &iface) const
+{
+    QProcess p;
+    p.start(QStringLiteral("ip"), { QStringLiteral("-o"), QStringLiteral("-4"), QStringLiteral("addr"), QStringLiteral("show"), QStringLiteral("dev"), iface });
+    p.waitForFinished(2000);
+    const QString out = QString::fromLocal8Bit(p.readAllStandardOutput());
+    QRegularExpression re(QStringLiteral("inet (\\S+)"));
+    QRegularExpressionMatch m = re.match(out);
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+QString NetworkMenus::wpa(const QString &iface, const QStringList &args, bool *ok) const
+{
+    QProcess p;
+    p.start(QStringLiteral("wpa_cli"), QStringList{ QStringLiteral("-i"), iface } + args);
+    p.waitForFinished(5000);
+    const QString out = QString::fromLocal8Bit(p.readAllStandardOutput()).trimmed();
+    if (ok)
+        *ok = p.exitCode() == 0 && !out.startsWith(QLatin1String("FAIL"));
+    return out;
+}
+
+void NetworkMenus::refresh()
+{
+    const QStringList names = interfaces();
+    int nw = 0, ne = 0;
+    for (const QString &name : names) {
+        if (isWireless(name)) {
+            nw++;
+            m_wifiNames.insert(name, nw == 1 ? QStringLiteral("WiFi") : QStringLiteral("WiFi %1").arg(nw));
+        } else {
+            ne++;
+            m_etherNames.insert(name, QStringLiteral("Ether%1").arg(ne));
+        }
+    }
+    for (const QString &name : names) {
+        if (!m_ifaces.contains(name)) {
+            Iface i;
+            i.wireless = isWireless(name);
+            i.button = new QToolButton(this);
+            i.button->setPopupMode(QToolButton::InstantPopup);
+            i.button->setAutoRaise(true);
+            i.button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            i.menu = new QMenu(i.button);
+            i.button->setMenu(i.menu);
+            i.scanTimer = new QTimer(this);
+            i.scanning = nullptr;
+            i.anchor = nullptr;
+            i.spin = 0;
+            i.ticks = 0;
+            i.lastScan = 0;
+            connect(i.scanTimer, &QTimer::timeout, this, [this, name] { scanTick(name); });
+            connect(i.menu, &QMenu::aboutToShow, this, [this, name] { buildMenu(name); });
+            connect(i.menu, &QMenu::aboutToHide, this, [this, name] {
+                if (!m_ifaces.contains(name))
+                    return;
+                m_ifaces[name].scanTimer->stop();
+                /* the button would otherwise keep its hover look until the pointer returns */
+                QToolButton *b = m_ifaces[name].button;
+                b->setAttribute(Qt::WA_UnderMouse, false);
+                QEvent leave(QEvent::Leave);
+                QApplication::sendEvent(b, &leave);
+                b->update();
+            });
+            layout()->addWidget(i.button);
+            m_ifaces.insert(name, i);
+        }
+        Iface &i = m_ifaces[name];
+        const QString addr = address(name);
+        QString label = name;
+        if (i.wireless) {
+            const QString status = wpa(name, { QStringLiteral("status") });
+            QRegularExpression re(QStringLiteral("^ssid=(.*)$"), QRegularExpression::MultilineOption);
+            QRegularExpressionMatch m = re.match(status);
+            if (m.hasMatch() && !addr.isEmpty())
+                label = m.captured(1);
+            else if (m.hasMatch())
+                label = m.captured(1) + QStringLiteral(" …");
+        }
+        /* WiFi / Ether1, Ether2 ... rather than kernel names; the menu shows the name */
+        QString kind;
+        if (i.wireless)
+            kind = m_wifiNames.value(name, QStringLiteral("WiFi"));
+        else
+            kind = m_etherNames.value(name, QStringLiteral("Ether"));
+        i.button->setText(addr.isEmpty() ? kind + QStringLiteral(" ✕") : kind);
+        i.button->setToolTip(name + (addr.isEmpty() ? QStringLiteral(": no address") : QStringLiteral(": ") + addr)
+                             + (i.wireless && label != name ? QStringLiteral(", ") + label : QString()));
+    }
+    const QList<QString> known = m_ifaces.keys();
+    for (const QString &name : known) {
+        if (!names.contains(name)) {
+            delete m_ifaces[name].button;
+            m_ifaces.remove(name);
+        }
+    }
+}
+
+void NetworkMenus::buildMenu(const QString &iface)
+{
+    Iface &i = m_ifaces[iface];
+    QMenu *menu = i.menu;
+    menu->clear();
+    const QString addr = address(iface);
+    QAction *title = menu->addAction(iface + QStringLiteral("  ") + (addr.isEmpty() ? tr("no address") : addr)
+                                     + QStringLiteral("  (") + operstate(iface) + QStringLiteral(")"));
+    title->setEnabled(false);
+    menu->addSeparator();
+
+    if (i.wireless) {
+        const QString status = wpa(iface, { QStringLiteral("status") });
+        QRegularExpression ssidRe(QStringLiteral("^ssid=(.*)$"), QRegularExpression::MultilineOption);
+        i.current = ssidRe.match(status).captured(1);
+        /* the list fills in while the scan runs; the spinner shows it is running */
+        i.nets.clear();
+        i.spin = 0;
+        i.ticks = 0;
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        if (now - i.lastScan >= 60) {
+            /* one scan per opening, and not more than once a minute; the list
+             * is filled in once, when the results are in */
+            i.lastScan = now;
+            i.scanning = menu->addAction(QStringLiteral("SCANNING |"));
+            i.scanning->setEnabled(false);
+            i.anchor = menu->addSeparator();
+            wpa(iface, { QStringLiteral("scan") });
+            i.scanTimer->start(200);
+        } else {
+            i.scanning = menu->addAction(tr("Networks"));
+            i.scanning->setEnabled(false);
+            i.anchor = menu->addSeparator();
+            showScanResults(iface);
+        }
+        if (!i.current.isEmpty()) {
+            QAction *d = menu->addAction(tr("Disconnect from %1").arg(i.current));
+            connect(d, &QAction::triggered, this, [this, iface] { wpa(iface, { QStringLiteral("disconnect") }); refresh(); });
+        } else {
+            QAction *r = menu->addAction(tr("Reconnect"));
+            connect(r, &QAction::triggered, this, [this, iface] { wpa(iface, { QStringLiteral("reconnect") }); refresh(); });
+        }
+        QAction *rs = menu->addAction(tr("Restart wpa_supplicant"));
+        connect(rs, &QAction::triggered, this, [this] { QString e; if (!privileged({ QStringLiteral("restart"), QStringLiteral("wpa_supplicant") }, &e)) QMessageBox::warning(nullptr, tr("Network"), e); });
+        menu->addSeparator();
+    }
+    QAction *cfg = menu->addAction(tr("Address and DNS…"));
+    connect(cfg, &QAction::triggered, this, [this, iface] { configureAddress(iface); });
+    QAction *rd = menu->addAction(tr("Restart dhcpcd"));
+    connect(rd, &QAction::triggered, this, [this] { QString e; if (!privileged({ QStringLiteral("restart"), QStringLiteral("dhcpcd") }, &e)) QMessageBox::warning(nullptr, tr("Network"), e); });
+}
+
+void NetworkMenus::scanTick(const QString &iface)
+{
+    if (!m_ifaces.contains(iface))
+        return;
+    Iface &i = m_ifaces[iface];
+    if (!i.scanning)
+        return;
+    static const char spinner[] = "|/-\\";
+    i.spin = (i.spin + 1) % 4;
+    i.ticks++;
+    /* wait for the scan to finish (wpa_supplicant reports it in its status),
+     * at most eight seconds, then fill the list in one go */
+    bool done = i.ticks >= 40;
+    if (!done && i.ticks % 5 == 0)
+        done = !wpa(iface, { QStringLiteral("status") }).contains(QLatin1String("wpa_state=SCANNING"))
+               && i.ticks >= 10;
+    if (done) {
+        i.scanTimer->stop();
+        i.scanning->setText(tr("Networks"));
+        showScanResults(iface);
+        return;
+    }
+    i.scanning->setText(QStringLiteral("SCANNING ") + QLatin1Char(spinner[i.spin]));
+}
+
+void NetworkMenus::showScanResults(const QString &iface)
+{
+    Iface &i = m_ifaces[iface];
+    const QString results = wpa(iface, { QStringLiteral("scan_results") });
+    /* bssid / frequency / signal level / flags / ssid */
+    QStringList seen;
+    QList<QAction *> fresh;
+    /* strongest first, and only the strongest 28 so the menu stays one column */
+    QList<QStringList> rows;
+    const QStringList lines = results.split(QLatin1Char('\n'));
+    for (int n = 1; n < lines.size(); ++n) {
+        const QStringList cols = lines.at(n).split(QLatin1Char('\t'));
+        if (cols.size() >= 5 && !cols.at(4).trimmed().isEmpty())
+            rows << cols;
+    }
+    std::sort(rows.begin(), rows.end(), [](const QStringList &a, const QStringList &b) { return a.at(2).toInt() > b.at(2).toInt(); });
+    for (const QStringList &cols : rows) {
+        if (fresh.size() >= MAX_NETWORKS)
+            break;
+        const QString ssid = cols.at(4).trimmed();
+        if (seen.contains(ssid))
+            continue;
+        seen << ssid;
+        const int level = cols.at(2).toInt();
+        int pct = level >= -50 ? 100 : (level <= -100 ? 0 : 2 * (level + 100));
+        const bool secured = cols.at(3).contains(QLatin1String("WPA")) || cols.at(3).contains(QLatin1String("WEP"));
+        QAction *a = new QAction(QStringLiteral("%1   %2%%3").arg(ssid).arg(pct).arg(secured ? QStringLiteral("  🔒") : QString()), i.menu);
+        a->setCheckable(true);
+        a->setChecked(ssid == i.current);
+        connect(a, &QAction::triggered, this, [this, iface, ssid, secured] { connectWifi(iface, ssid, secured); });
+        fresh << a;
+    }
+    if (fresh.isEmpty()) {
+        QAction *none = new QAction(tr("no networks found"), i.menu);
+        none->setEnabled(false);
+        fresh << none;
+    }
+    for (QAction *old : i.nets) {
+        i.menu->removeAction(old);
+        old->deleteLater();
+    }
+    i.nets = fresh;
+    for (QAction *a : fresh)
+        i.menu->insertAction(i.anchor, a);
+}
+
+void NetworkMenus::connectWifi(const QString &iface, const QString &ssid, bool secured)
+{
+    bool ok = false;
+    const QString list = wpa(iface, { QStringLiteral("list_networks") }, &ok);
+    QString id;
+    const QStringList lines = list.split(QLatin1Char('\n'));
+    for (int n = 1; n < lines.size(); ++n) {
+        const QStringList cols = lines.at(n).split(QLatin1Char('\t'));
+        if (cols.size() >= 2 && cols.at(1) == ssid) {
+            id = cols.at(0);
+            break;
+        }
+    }
+    if (id.isEmpty()) {
+        QString psk;
+        if (secured) {
+            psk = askPassphrase(ssid, &ok);
+            if (!ok || psk.isEmpty())
+                return;
+        }
+        id = wpa(iface, { QStringLiteral("add_network") }, &ok).trimmed();
+        if (!ok || id.isEmpty()) {
+            QMessageBox::warning(nullptr, tr("Network"), tr("wpa_supplicant refused a new network on %1.").arg(iface));
+            return;
+        }
+        wpa(iface, { QStringLiteral("set_network"), id, QStringLiteral("ssid"), QStringLiteral("\"") + ssid + QStringLiteral("\"") });
+        if (secured)
+            wpa(iface, { QStringLiteral("set_network"), id, QStringLiteral("psk"), QStringLiteral("\"") + psk + QStringLiteral("\"") });
+        else
+            wpa(iface, { QStringLiteral("set_network"), id, QStringLiteral("key_mgmt"), QStringLiteral("NONE") });
+    }
+    wpa(iface, { QStringLiteral("enable_network"), id });
+    wpa(iface, { QStringLiteral("select_network"), id });
+    wpa(iface, { QStringLiteral("save_config") });
+    QTimer::singleShot(4000, this, &NetworkMenus::refresh);
+}
+
+/* Passphrase prompt with Cancel at the left end and OK at the right. */
+QString NetworkMenus::askPassphrase(const QString &ssid, bool *ok)
+{
+    QDialog dlg;
+    dlg.setWindowTitle(tr("Join %1").arg(ssid));
+    QVBoxLayout *v = new QVBoxLayout(&dlg);
+    v->addWidget(new QLabel(tr("Passphrase for %1:").arg(ssid), &dlg));
+    QLineEdit *edit = new QLineEdit(&dlg);
+    edit->setEchoMode(QLineEdit::Password);
+    edit->setMinimumWidth(320);
+    v->addWidget(edit);
+    QHBoxLayout *row = new QHBoxLayout;
+    QPushButton *cancel = new QPushButton(tr("Cancel"), &dlg);
+    QPushButton *join = new QPushButton(tr("OK"), &dlg);
+    join->setDefault(true);
+    row->addWidget(cancel, 0, Qt::AlignLeft);
+    row->addStretch(1);
+    row->addWidget(join, 0, Qt::AlignRight);
+    v->addLayout(row);
+    connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(join, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(edit, &QLineEdit::returnPressed, &dlg, &QDialog::accept);
+    edit->setFocus();
+    *ok = dlg.exec() == QDialog::Accepted;
+    return edit->text();
+}
+
+bool NetworkMenus::privileged(const QStringList &args, QString *error)
+{
+    QProcess p;
+    p.start(QStringLiteral("sudo"), QStringList{ QStringLiteral("-n"), QString::fromLatin1(HELPER) } + args);
+    p.waitForFinished(30000);
+    if (p.exitCode() == 0)
+        return true;
+    /* no password-free sudo: ask for the user's password once for this command */
+    bool ok = false;
+    const QString pw = QInputDialog::getText(nullptr, tr("Network"), tr("Your password, to change the network setup:"), QLineEdit::Password, QString(), &ok);
+    if (!ok)
+        return false;
+    QProcess q;
+    q.start(QStringLiteral("sudo"), QStringList{ QStringLiteral("-S"), QStringLiteral("-p"), QString(), QString::fromLatin1(HELPER) } + args);
+    q.write((pw + QLatin1Char('\n')).toLocal8Bit());
+    q.closeWriteChannel();
+    q.waitForFinished(30000);
+    if (q.exitCode() == 0)
+        return true;
+    if (error)
+        *error = QString::fromLocal8Bit(q.readAllStandardError()).trimmed();
+    return false;
+}
+
+void NetworkMenus::configureAddress(const QString &iface)
+{
+    QDialog dlg;
+    dlg.setWindowTitle(tr("%1: address and DNS").arg(iface));
+    QFormLayout *form = new QFormLayout(&dlg);
+    QRadioButton *dhcp = new QRadioButton(tr("Automatic (DHCP)"), &dlg);
+    QRadioButton *fixed = new QRadioButton(tr("Static address"), &dlg);
+    QLineEdit *addr = new QLineEdit(&dlg);
+    addr->setPlaceholderText(QStringLiteral("192.168.1.50/24"));
+    QLineEdit *gw = new QLineEdit(&dlg);
+    gw->setPlaceholderText(QStringLiteral("192.168.1.1"));
+    QLineEdit *dns = new QLineEdit(&dlg);
+    dns->setPlaceholderText(QStringLiteral("9.9.9.9 1.1.1.1"));
+    form->addRow(dhcp);
+    form->addRow(fixed);
+    form->addRow(tr("Address/prefix"), addr);
+    form->addRow(tr("Gateway"), gw);
+    form->addRow(tr("DNS servers"), dns);
+    form->addRow(new QLabel(tr("DNS servers also apply with DHCP; leave empty to use the ones DHCP offers."), &dlg));
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    /* current setting from dhcpcd.conf */
+    QFile conf(QStringLiteral("/etc/dhcpcd.conf"));
+    bool isStatic = false;
+    if (conf.open(QIODevice::ReadOnly)) {
+        const QStringList lines = QString::fromLocal8Bit(conf.readAll()).split(QLatin1Char('\n'));
+        bool inBlock = false;
+        for (const QString &l : lines) {
+            const QString t = l.trimmed();
+            if (t.startsWith(QLatin1String("interface ")))
+                inBlock = (t.mid(10).trimmed() == iface);
+            else if (inBlock && t.startsWith(QLatin1String("static ip_address="))) {
+                isStatic = true;
+                addr->setText(t.mid(18));
+            } else if (inBlock && t.startsWith(QLatin1String("static routers=")))
+                gw->setText(t.mid(15));
+            else if (inBlock && t.startsWith(QLatin1String("static domain_name_servers=")))
+                dns->setText(t.mid(27));
+        }
+    }
+    (isStatic ? fixed : dhcp)->setChecked(true);
+    auto enable = [&] { bool s = fixed->isChecked(); addr->setEnabled(s); gw->setEnabled(s); };
+    enable();
+    connect(dhcp, &QRadioButton::toggled, &dlg, enable);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    QStringList args;
+    if (fixed->isChecked()) {
+        if (addr->text().trimmed().isEmpty()) {
+            QMessageBox::warning(nullptr, tr("Network"), tr("A static address needs an address and prefix, like 192.168.1.50/24."));
+            return;
+        }
+        args << QStringLiteral("static") << iface << addr->text().trimmed() << gw->text().trimmed();
+    } else {
+        args << QStringLiteral("dhcp") << iface;
+    }
+    args << dns->text().trimmed().split(QRegularExpression(QStringLiteral("[ ,]+")), Qt::SkipEmptyParts);
+    QString err;
+    if (!privileged(args, &err))
+        QMessageBox::warning(nullptr, tr("Network"), err.isEmpty() ? tr("The change was not applied.") : err);
+    QTimer::singleShot(4000, this, &NetworkMenus::refresh);
+}

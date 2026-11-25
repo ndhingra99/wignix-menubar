@@ -21,7 +21,7 @@
 #  include <libprocstat.h>
 #endif
 #if defined(__linux__)
-#  include <proc/readproc.h>
+#  include <QFile>
 #endif
 #include <QX11Info>
 
@@ -138,28 +138,16 @@ QString ApplicationInfo::environmentVariableForPId(unsigned int pid,
     procstat_close(prstat);
 
 #elif defined(__linux__)
-    pid_t pidList[1];
-    pidList[0] = pid;
-    PROCTAB *processes = openproc(PROC_PID | PROC_FILLENV, pidList, 1);
-    proc_t *proc_inf;
-    proc_inf = readproc(processes, NULL);
-    while (proc_inf) {
-        if (proc_inf->environ) {
-            char *envvar = *proc_inf->environ;
-            while (envvar) {
-                char *key = strtok(envvar, "=");
-                if (key != NULL && strncmp(environmentVariable.toStdString().c_str(), key,
-                            strlen(environmentVariable))
-                    == 0) {
-                    path = QString::fromLocal8Bit(strtok(NULL, "="));
-                    if (!path.isEmpty())
-                        return path;
-                }
-                proc_inf->environ++;
-                envvar = *(proc_inf->environ);
+    QFile environ(QString("/proc/%1/environ").arg(pid));
+    if (environ.open(QIODevice::ReadOnly)) {
+        const QList<QByteArray> entries = environ.readAll().split('\0');
+        for (const QByteArray &entry : entries) {
+            if (entry.startsWith(environmentVariable + "=")) {
+                path = QString::fromLocal8Bit(entry.mid(environmentVariable.length() + 1));
+                if (!path.isEmpty())
+                    return path;
             }
         }
-        proc_inf = readproc(processes, NULL);
     }
     path = "";
 #else
@@ -250,21 +238,12 @@ QString ApplicationInfo::pathForWId(unsigned long long winId)
 
 #endif
 #if defined(__linux__)
-        pid_t pidList[1];
-        pidList[0] = info.pid();
-        qDebug() << info.pid();
-        PROCTAB *processes = openproc(PROC_PID | PROC_FILLCOM, pidList, 1);
-        proc_t *proc_inf;
-        proc_inf = readproc(processes, NULL);
-        while (proc_inf) {
-            if (proc_inf->cmdline) {
-
-                path = QString::fromLocal8Bit(*proc_inf->cmdline);
+        QFile cmdline(QString("/proc/%1/cmdline").arg(info.pid()));
+        if (cmdline.open(QIODevice::ReadOnly)) {
+            path = QString::fromLocal8Bit(cmdline.readAll().split('\0').value(0));
+            if (!path.isEmpty())
                 return path;
-            }
-            proc_inf = readproc(processes, NULL);
         }
-
 #endif
 
         qDebug() << "probono: pathForWId returns:" << path;

@@ -38,6 +38,14 @@ set(SRCS
     qtsingleapplication/qtsingleapplication.cpp
     qtsingleapplication/qtlocalpeer.cpp
     thumbnails.cpp
+    networkmenu.h
+    networkmenu.cpp
+    timezonemenu.h
+    timezonemenu.cpp
+    notifications.h
+    notifications.cpp
+    appsmenu.h
+    appsmenu.cpp
 )
 
 #Create TS_FILES variable that contains all.ts files
@@ -64,7 +72,6 @@ add_dependencies(${CMAKE_PROJECT_NAME} resources)
 find_package(PkgConfig REQUIRED)
 find_package(Qt5 COMPONENTS Network REQUIRED)  # probono: For qtsingleapplication
 find_package(dbusmenu-qt5 REQUIRED)
-find_package(KF5GlobalAccel REQUIRED)
 pkg_check_modules(QALCULATE REQUIRED libqalculate)
 target_include_directories(${TARGET} PUBLIC ${dbusmenu-qt5_INCLUDE_DIRS})
 
@@ -76,8 +83,6 @@ target_link_libraries(${TARGET}
     Qt5::Network # probono: For qtsingleapplication
     KF5::DBusAddons
     KF5::WindowSystem
-    KF5::Baloo
-    KF5::GlobalAccel
     ${X11_LIBRARIES}
     ${XCOMPOSITE_LDFLAGS}
     ${XDAMAGE_LIBRARIES}
@@ -92,9 +97,6 @@ if("${CMAKE_SYSTEM_NAME}" MATCHES "FreeBSD")
     target_link_libraries(${TARGET} procstat)
 endif()
 
-if("${CMAKE_SYSTEM_NAME}" MATCHES "Linux")
-    target_link_libraries(${TARGET} procps)
-endif()
 install(TARGETS ${TARGET} DESTINATION ${CMAKE_INSTALL_PREFIX})
 install(FILES ${QM_FILES} DESTINATION "${CMAKE_INSTALL_PREFIX}/Resources/translations")
 

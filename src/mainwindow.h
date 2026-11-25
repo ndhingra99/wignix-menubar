@@ -39,6 +39,9 @@ public slots:
 
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
+    void fitMask();
 
 private:
     void initSize();

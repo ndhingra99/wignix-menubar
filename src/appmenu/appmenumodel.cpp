@@ -757,9 +757,10 @@ void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QStri
     }
     QMenuBar *menuBar = qobject_cast<QMenuBar *>(
             w_parent); /*m_importers[serviceName+menuObjectPath]->menu()->parent());*/
+    /* WigNix: no Search or System entries ahead of the imported menus. */
     int cnt = menuBar->actions().count();
     QList<QAction *> remove;
-    for (int i = 2; i < cnt; i++)
+    for (int i = 0; i < cnt; i++)
         remove.append(menuBar->actions().at(i));
     for (QAction *r : remove) {
         menuBar->removeAction(r);

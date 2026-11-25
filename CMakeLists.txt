@@ -39,10 +39,8 @@ find_package(Qt5DBus REQUIRED)
 find_package(Qt5LinguistTools REQUIRED)
 find_package(KF5DBusAddons REQUIRED)
 find_package(KF5WindowSystem REQUIRED)
-find_package(KF5Baloo REQUIRED)
 find_package(XCB REQUIRED COMPONENTS xcb xcb-util xcb-damage)
 find_package(X11 REQUIRED)
-find_package(PulseAudio)
 
 pkg_check_modules(XCOMPOSITE REQUIRED xcomposite)
 pkg_check_modules(XDAMAGE REQUIRED xdamage)
@@ -52,12 +50,6 @@ pkg_check_modules(XCB_EWMH REQUIRED xcb-ewmh x11)
 file(GLOB INTERFACES "interfaces/*.h")
 
 add_subdirectory(src)
-add_subdirectory(plugin-datetime)
-add_subdirectory(plugin-statusnotifier)
-add_subdirectory(plugin-volume)
-add_subdirectory(plugin-windows)
-# add_subdirectory(plugin-battery)
-add_subdirectory(Shutdown)
 
 install(FILES ${INTERFACES} DESTINATION ${CMAKE_INSTALL_PREFIX}/Resources/include/menubar)
 

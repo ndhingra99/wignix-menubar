@@ -18,6 +18,9 @@
  */
 
 #include "mainwidget.h"
+#include "networkmenu.h"
+#include "timezonemenu.h"
+#include "appsmenu.h"
 #include "extensionwidget.h"
 
 #include <QMouseEvent>
@@ -79,6 +82,8 @@ MainWidget::MainWidget(QWidget *parent)
     QHBoxLayout *layout = new QHBoxLayout;
     layout->setAlignment(Qt::AlignCenter); // Center QHBoxLayout vertically
 
+    /* WigNix: the global applications menu at the left end of the bar. */
+    layout->addWidget(new AppsMenu(this), 0, Qt::AlignLeft | Qt::AlignVCenter);
     layout->addWidget(m_appMenuWidget); // Main menu including Action Search
 
     layout->addWidget(statusnotifierWidget); // Tray applications
@@ -88,10 +93,19 @@ MainWidget::MainWidget(QWidget *parent)
     // layout->addSpacing(6);
 
     layout->addWidget(windowsWidget);
+    /* WigNix: network interface menus, pushed to the right edge of the bar. */
+    layout->addStretch(1);
+    layout->addWidget(new NetworkMenus(this), 0, Qt::AlignRight | Qt::AlignVCenter);
+    /* WigNix: the time zone switcher is the last thing on the bar. */
+    layout->addWidget(new TimezoneMenu(this), 0, Qt::AlignRight | Qt::AlignVCenter);
     // layout->addSpacing(5); // Right edge of the screen
 
     layout->setContentsMargins(0, 0, 0, 0);
     setLayout(layout);
+    /* WigNix: the stylesheet draws the bar's gradient and bevel on this widget;
+     * a QWidget subclass paints a stylesheet background only with this attribute. */
+    setObjectName(QStringLiteral("wignixBar"));
+    setAttribute(Qt::WA_StyledBackground, true);
     setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
     loadModules();
     m_layout = layout;
