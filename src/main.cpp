@@ -65,6 +65,11 @@ void rebuildSystemMenuSignalHandler(int sig)
 
 int main(int argc, char **argv)
 {
+    // WigNix: follow the desktop scale (Xft.dpi / 96, whole steps) even when
+    // QT_ENABLE_HIGHDPI_SCALING is not in the environment; sizes and the
+    // stylesheet's px stay logical, icons are drawn at the device size.
+    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
     QtSingleApplication instance(argc, argv, true);
     if (instance.sendMessage("Wake up!")) {
         return 0;
